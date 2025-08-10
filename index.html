@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>じゃがバター 予約ページ</title>
+<style>
+  body { font-family: sans-serif; padding: 18px; font-size: 18px; line-height: 1.4; }
+  h1 { font-size: 22px; margin-bottom: 12px; }
+  label, input, button { font-size: 18px; }
+  #count { font-size: 36px; margin: 12px 0; word-break: keep-all; }
+  input[type="number"] { width: 80px; padding: 6px; }
+  button { padding: 8px 14px; margin-left:8px; }
+  #result { margin-top: 14px; font-size: 18px; }
+</style>
+</head>
+<body>
+
+  <h1>じゃがバター 予約</h1>
+
+  <div id="count">現在の待ち人数: 読み込み中...</div>
+
+  <label>人数（1〜3人）：
+    <input id="people" type="number" min="1" max="3" value="1" />
+  </label>
+  <button id="reserveBtn" type="button">予約する</button>
+
+  <div id="result">予約情報：なし</div>
+
+<script>
+const GAS_URL = "https://script.google.com/macros/s/AKfycbxTvKSx_2WLtl3lEOIsUiDp6fLKqKDRPw1Wq7Uk8nFvSlCgjFFccln-yThWTDoAawYY/exec";
+const REFRESH_INTERVAL = 5000;
+const STORAGE_KEY = "my_reservation_info";
+
+const reserveBtn = document.getElementById("reserveBtn");
+reserveBtn.addEventListener("click", reserve);
+
+window.addEventListener("load", () => {
+  restoreLocal();
+  refreshStatus();
+  setInterval(refreshStatus, REFRESH_INTERVAL);
+});
+
+async function refreshStatus() {
+  try {
+    const res = await fetch(GAS_URL, { method: "GET", mode: "cors" });
+    if (!res.ok) throw new Error(`サーバー応答エラー: ${res.status}`);
+    const data = await res.json();
+
+    document.getElementById("count").innerText = `現在の待ち人数: ${data.totalWaiting} 人（目安: ${Math.ceil((data.totalWaiting / 19) * 15 + (data.offsetMinutes || 0))}分）`;
+
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
+    if (saved && saved.number) {
+      const mine = data.list.find(item => Number(item.number) === Number(saved.number));
+      if (!mine || mine.state === "キャンセル" || mine.state === "受け取り済み") {
+        localStorage.removeItem(STORAGE_KEY);
+        showNoReservation();
+        alert("あなたの予約はキャンセルまたは受け取り済みになりました。");
+      } else {
+        const wait = mine.waitMinutes;
+        document.getElementById("result").innerHTML = `受付番号: <b>${mine.number}</b> ／ 人数: ${mine.people}人 ／ 状態: ${mine.state} ／ 推定待ち時間: ${wait}分<br><button type="button" onclick="cancel(${mine.number})">キャンセルする</button>`;
+        reserveBtn.style.display = "none";
+        const peopleInput = document.getElementById("people");
+        peopleInput.value = mine.people;
+        peopleInput.disabled = true;
+      }
+    }
+  } catch (e) {
+    console.error("リフレッシュ失敗:", e);
+    document.getElementById("count").innerText = "現在の待ち人数: 情報取得に失敗しました。通信環境を確認してください。";
+  }
+}
+
+function restoreLocal() {
+  const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
+  if (saved && saved.number) {
+    document.getElementById("result").innerText = `受付番号: ${saved.number} ／ 人数: ${saved.people}人`;
+    reserveBtn.style.display = "none";
+    document.getElementById("people").disabled = true;
+  }
+}
+
+function showNoReservation() {
+  document.getElementById("result").innerText = "予約情報：なし";
+  reserveBtn.style.display = "inline-block";
+  document.getElementById("people").disabled = false;
+}
+
+async function reserve() {
+  const peopleInput = document.getElementById("people");
+  const people = Number(peopleInput.value);
+
+  if (!Number.isInteger(people) || people < 1 || people > 3) {
+    alert("予約人数は1〜3人の整数で入力してください。");
+    peopleInput.focus();
+    return;
+  }
+
+  try {
+    const res = await fetch(GAS_URL, {
+      method: "POST",
+      mode: "cors",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "reserve", people: people })
+    });
+
+    if (!res.ok) throw new Error(`サーバー応答エラー: ${res.status}`);
+
+    const data = await res.json();
+
+    if (data.error) {
+      alert(data.error);
+      return;
+    }
+
+    const info = { number: data.number, people: people };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(info));
+    document.getElementById("result").innerText = `受付番号: ${data.number} ／ 人数: ${people}人 ／ 状態: 待ち`;
+    reserveBtn.style.display = "none";
+    peopleInput.disabled = true;
+
+    refreshStatus();
+
+  } catch (e) {
+    console.error("予約失敗:", e);
+    alert("予約に失敗しました。通信環境を確認してください。");
+  }
+}
+
+async function cancel(number) {
+  if (!confirm("本当にキャンセルしますか？")) return;
+
+  try {
+    const res = await fetch(GAS_URL, {
+      method: "POST",
+      mode: "cors",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "cancel", number: number })
+    });
+
+    if (!res.ok) throw new Error(`サーバー応答エラー: ${res.status}`);
+
+    localStorage.removeItem(STORAGE_KEY);
+    showNoReservation();
+    refreshStatus();
+    alert("キャンセルしました。");
+
+  } catch (e) {
+    console.error("キャンセル失敗:", e);
+    alert("キャンセルに失敗しました。");
+  }
+}
+</script>
+
+</body>
+</html>
