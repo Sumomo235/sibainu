@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>じゃがバター 予約ページ</title>
+  <style>
+    :root {
+      --primary-color: #007bff;
+      --error-color: #dc3545;
+      --text-color: #333;
+      --background-color: #f8f9fa;
+    }
+
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      padding: 1rem;
+      font-size: 1.125rem;
+      line-height: 1.5;
+      background-color: var(--background-color);
+      color: var(--text-color);
+    }
+
+    h1 {
+      font-size: 1.375rem;
+      margin-bottom: 0.75rem;
+    }
+
+    .container {
+      max-width: 600px;
+      margin: 0 auto;
+    }
+
+    .status {
+      font-size: 2rem;
+      margin: 0.75rem 0;
+      word-break: keep-all;
+    }
+
+    .form-group {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      margin-bottom: 1rem;
+    }
+
+    label {
+      font-size: 1.125rem;
+    }
+
+    input[type="number"] {
+      width: 5rem;
+      padding: 0.375rem;
+      font-size: 1.125rem;
+      border: 1px solid #ced4da;
+      border-radius: 0.25rem;
+    }
+
+    button {
+      padding: 0.5rem 1rem;
+      font-size: 1.125rem;
+      background-color: var(--primary-color);
+      color: white;
+      border: none;
+      border-radius: 0.25rem;
+      cursor: pointer;
+      transition: background-color 0.2s;
+    }
+
+    button:hover:not(:disabled) {
+      background-color: #0056b3;
+    }
+
+    button:disabled {
+      background-color: #6c757d;
+      cursor: not-allowed;
+    }
+
+    .result {
+      margin-top: 1rem;
+      font-size: 1.125rem;
+    }
+
+    .error {
+      color: var(--error-color);
+      font-size: 1rem;
+      margin-top: 0.5rem;
+    }
+
+    .loading::after {
+      content: " 処理中...";
+      animation: blink 1s infinite;
+    }
+
+    @keyframes blink {
+      50% { opacity: 0.5; }
+    }
+
+    @media (max-width: 600px) {
+      body { font-size: 1rem; }
+      h1 { font-size: 1.25rem; }
+      .status { font-size: 1.5rem; }
+      input[type="number"] { width: 4rem; }
+    }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <h1>じゃがバター 予約</h1>
+    <div id="count" class="status" aria-live="polite">現在の待ち人数: 読み込み中...</div>
+    <div class="form-group">
+      <label for="people">人数（1〜3人）：</label>
+      <input id="people" type="number" min="1" max="3" value="1" aria-describedby="people-error" />
+      <button id="reserveBtn" type="button" aria-label="予約する">予約する</button>
+    </div>
+    <div id="people-error" class="error" role="alert"></div>
+    <div id="result" class="result" aria-live="assertive">予約情報：なし</div>
+  </main>
+
+  <script>
+    const CONFIG = {
+      GAS_URL: "https://script.google.com/macros/s/AKfycbxTvKSx_2WLtl3lEOIsUiDp6fLKqKDRPw1Wq7Uk8nFvSlCgjFFccln-yThWTDoAawYY/exec",
+      REFRESH_INTERVAL: 5000,
+      STORAGE_KEY: "my_reservation_info",
+      MESSAGES: {
+        LOADING: "現在の待ち人数: 読み込み中...",
+        ERROR: "情報取得に失敗しました。通信環境を確認してください。",
+        NO_RESERVATION: "予約情報：なし",
+        INVALID_PEOPLE: "予約人数は1〜3人の整数で入力してください。",
+        CANCEL_CONFIRM: "本当にキャンセルしますか？",
+        CANCEL_SUCCESS: "キャンセルしました。",
+        CANCEL_FAILED: "キャンセルに失敗しました。",
+        RESERVE_FAILED: "予約に失敗しました。通信環境を確認してください。",
+      },
+    };
+
+    const elements = {
+      reserveBtn: document.getElementById("reserveBtn"),
+      peopleInput: document.getElementById("people"),
+      count: document.getElementById("count"),
+      result: document.getElementById("result"),
+      peopleError: document.getElementById("people-error"),
+    };
+
+    const state = {
+      isProcessing: false,
+    };
+
+    elements.reserveBtn.addEventListener("click", reserve);
+    window.addEventListener("load", () => {
+      restoreLocal();
+      refreshStatus();
+      setInterval(refreshStatus, CONFIG.REFRESH_INTERVAL);
+    });
+
+    async function fetchData(method = "GET", body = null) {
+      try {
+        const options = { method, mode: "cors" };
+        if (body) {
+          options.headers = { "Content-Type": "application/json" };
+          options.body = JSON.stringify(body);
+        }
+        const res = await fetch(CONFIG.GAS_URL, options);
+        if (!res.ok) throw new Error(`サーバー応答エラー: ${res.status}`);
+        return await res.json();
+      } catch (e) {
+        console.error(`${method}エラー:`, e);
+        throw e;
+      }
+    }
+
+    async function refreshStatus() {
+      try {
+        elements.count.textContent = CONFIG.MESSAGES.LOADING;
+        const data = await fetchData();
+        elements.count.textContent = `現在の待ち人数: ${data.totalWaiting} 人（目安: ${Math.ceil((data.totalWaiting / 19) * 15 + (data.offsetMinutes || 0))}分）`;
+
+        const saved = JSON.parse(localStorage.getItem(CONFIG.STORAGE_KEY) || "null");
+        if (saved?.number) {
+          const mine = data.list.find((item) => Number(item.number) === Number(saved.number));
+          if (!mine || mine.state === "キャンセル" || mine.state === "受け取り済み") {
+            localStorage.removeItem(CONFIG.STORAGE_KEY);
+            showNoReservation();
+            alert("あなたの予約はキャンセルまたは受け取り済みになりました。");
+          } else {
+            updateReservationUI(mine);
+          }
+        }
+      } catch (e) {
+        elements.count.textContent = CONFIG.MESSAGES.ERROR;
+      }
+    }
+
+    function restoreLocal() {
+      const saved = JSON.parse(localStorage.getItem(CONFIG.STORAGE_KEY) || "null");
+      if (saved?.number) {
+        elements.result.textContent = `受付番号: ${saved.number} ／ 人数: ${saved.people}人`;
+        disableReservationForm();
+      }
+    }
+
+    function showNoReservation() {
+      elements.result.textContent = CONFIG.MESSAGES.NO_RESERVATION;
+      enableReservationForm();
+    }
+
+    function updateReservationUI(mine) {
+      elements.result.innerHTML = `受付番号: <b>${mine.number}</b> ／ 人数: ${mine.people}人 ／ 状態: ${mine.state} ／ 推定待ち時間: ${mine.waitMinutes}分<br><button type="button" onclick="cancel(${mine.number})" aria-label="キャンセルする">キャンセルする</button>`;
+      disableReservationForm();
+    }
+
+    function disableReservationForm() {
+      elements.reserveBtn.style.display = "none";
+      elements.peopleInput.disabled = true;
+    }
+
+    function enableReservationForm() {
+      elements.reserveBtn.style.display = "inline-block";
+      elements.peopleInput.disabled = false;
+    }
+
+    async function reserve() {
+      if (state.isProcessing) return;
+      state.isProcessing = true;
+      elements.reserveBtn.disabled = true;
+      elements.reserveBtn.classList.add("loading");
+      elements.peopleError.textContent = "";
+
+      const people = Number(elements.peopleInput.value);
+      if (!Number.isInteger(people) || people < 1 || people > 3) {
+        elements.peopleError.textContent = CONFIG.MESSAGES.INVALID_PEOPLE;
+        elements.peopleInput.focus();
+        resetButtonState();
+        return;
+      }
+
+      try {
+        const data = await fetchData("POST", { action: "reserve", people });
+        if (data.error) {
+          alert(data.error);
+          resetButtonState();
+          return;
+        }
+
+        const info = { number: data.number, people };
+        localStorage.setItem(CONFIG.STORAGE_KEY, JSON.stringify(info));
+        elements.result.textContent = `受付番号: ${data.number} ／ 人数: ${people}人 ／ 状態: 待ち`;
+        disableReservationForm();
+        await refreshStatus();
+      } catch (e) {
+        alert(CONFIG.MESSAGES.RESERVE_FAILED);
+      } finally {
+        resetButtonState();
+      }
+    }
+
+    async function cancel(number) {
+      if (!confirm(CONFIG.MESSAGES.CANCEL_CONFIRM)) return;
+
+      state.isProcessing = true;
+      elements.reserveBtn.disabled = true;
+      elements.reserveBtn.classList.add("loading");
+
+      try {
+        await fetchData("POST", { action: "cancel", number });
+        localStorage.removeItem(CONFIG.STORAGE_KEY);
+        showNoReservation();
+        await refreshStatus();
+        alert(CONFIG.MESSAGES.CANCEL_SUCCESS);
+      } catch (e) {
+        alert(CONFIG.MESSAGES.CANCEL_FAILED);
+      } finally {
+        resetButtonState();
+      }
+    }
+
+    function resetButtonState() {
+      state.isProcessing = false;
+      elements.reserveBtn.disabled = false;
+      elements.reserveBtn.classList.remove("loading");
+    }
+  </script>
+</body>
+</html>
